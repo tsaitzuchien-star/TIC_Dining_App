@@ -54,6 +54,17 @@ ACCESS_LOG_SHEET_ID = "1VI2Iw9EACSn-v7PjTB4wCG0cLeySg97tQ9GESWdilik"
 COUNTS_SHEET = "每日刷卡統計"   # 筆電下午一條龍寫入
 TREND_SHEET = "趨勢紀錄"
 ORDER_SHEET = "團膳訂單"        # 每天一列：早上送出的份數＋加量原因、主菜、換菜、下午結算
+# 餐費與加菜單價：依用餐日期自動套用，改價在這裡加一列（與筆電 prices.py 一致）
+#   (起始日, 餐費, 加購主菜, 配菜)
+MEAL_PRICES = [("2026-05-21", 80, 30, 10), ("2027-01-01", 90, 45, 15)]
+
+
+def meal_prices(day):
+    """用餐日期（YYYY-MM-DD 或 date）→ (餐費, 加購主菜, 配菜)"""
+    d = str(day)[:10]
+    return next((p for p in reversed(MEAL_PRICES) if d >= p[0]), MEAL_PRICES[0])[1:]
+
+
 ORDER_HEADERS = ["日期", "戰情室第一版", "實際正常數量", "換菜折合", "方便素", "用餐人數", "總訂餐份數", "寫入時間", "加購主菜",
                  "臨時加量", "加量原因", "主菜", "主菜類型", "換菜明細",
                  "供餐調整", "總供餐數", "實際加購主菜", "現場付現", "便當盒", "環電", "結算寫入時間",
@@ -415,6 +426,7 @@ with col_title:
 with col_date:
     selected_date = st.date_input("📅 日期", value=current_time.date())
 today_str = selected_date.strftime("%Y-%m-%d")
+MEAL_PRICE, MAIN_PRICE, SIDE_PRICE = meal_prices(today_str)
 backup_week = weekdays_ch[selected_date.weekday()]
 display_date = f"{today_str} ({backup_week})"
 is_friday = selected_date.weekday() == 4
@@ -587,9 +599,9 @@ with tab_am:
                                          index=1 if str(rec.get("主菜類型", "")).startswith("散肉") else 0,
                                          help="散肉自助時容易多夾，通常要多加購；記下來之後可以算出散肉日平均要加多少")
                 with m2:
-                    extra_main_count = st.number_input("加購主菜（30 元／份）", min_value=0, step=1, key=f"main_n_{today_str}",
+                    extra_main_count = st.number_input(f"加購主菜（{MAIN_PRICE} 元／份）", min_value=0, step=1, key=f"main_n_{today_str}",
                                                        value=rec_int("加購主菜", 10) if rec else 10)
-                st.caption("配菜（10 元）依風險係數自動建議：🔴 A 級 🟡 一般 🟢 C 級保底")
+                st.caption(f"配菜（{SIDE_PRICE} 元）依風險係數自動建議：🔴 A 級 🟡 一般 🟢 C 級保底")
                 side_cols = st.columns(2)
                 for i, side in enumerate(sides):
                     suggested_amount = int(round((base_count * 0.15) / 5.0) * 5.0)
@@ -614,19 +626,16 @@ with tab_am:
         except Exception as e:
             st.error(f"菜單載入失敗，請檢查網路或試算表權限。{e}")
 
-    # 配菜總額湊齊 80 元倍數（折合便當數）
-    initial_side_cost = sum(side_dishes.values()) * 10 if side_dishes else 0
-    if initial_side_cost % 80 != 0:
-        extra_side_count = math.ceil(initial_side_cost / 80)
-        diff_portions = int((extra_side_count * 80 - initial_side_cost) / 10)
+    # 配菜總額湊齊一份餐費的倍數（折合便當數）；2027 年起 90 元＝6 份配菜，之前 80 元＝8 份
+    initial_side_cost = sum(side_dishes.values()) * SIDE_PRICE if side_dishes else 0
+    extra_side_count = math.ceil(initial_side_cost / MEAL_PRICE)
+    extra_side_cost = extra_side_count * MEAL_PRICE
+    if extra_side_cost != initial_side_cost:
+        diff_portions = (extra_side_cost - initial_side_cost) // SIDE_PRICE
         first_dish = list(side_dishes.keys())[0]
         side_dishes[first_dish] += diff_portions
         with left:
-            st.info(f"💡 配菜總額湊齊 80 元倍數，已將差額 {diff_portions} 份補入「{first_dish}」。")
-        extra_side_cost = extra_side_count * 80
-    else:
-        extra_side_count = initial_side_cost // 80
-        extra_side_cost = initial_side_cost
+            st.info(f"💡 配菜總額湊齊 {MEAL_PRICE} 元倍數，已將差額 {diff_portions} 份補入「{first_dish}」。")
 
     veg_total = len(veg_normal) + len(veg_no_rice)
     bucket_total = base_count + extra_side_count
@@ -793,9 +802,9 @@ with tab_pm:
         if missing:
             st.warning(f"⚠️ 還沒填：{'、'.join(missing)}。填好後才會顯示結算明細，避免用到錯的數字。")
         else:
-            total_meal_cost = total_served * 80
-            extra_main_cost = main_served * 30
-            cash_deduction = cash_count * 80
+            total_meal_cost = total_served * MEAL_PRICE
+            extra_main_cost = main_served * MAIN_PRICE
+            cash_deduction = cash_count * MEAL_PRICE
             box_cost = box_count * 5
             total_cash_handover = cash_deduction + box_cost
             final_payment = total_meal_cost + extra_main_cost - cash_deduction
@@ -803,14 +812,14 @@ with tab_pm:
 
 一、 總供餐費用
 * 總供餐數：{total_served} 份 
-* 小計：{total_served} 份 × 80 元 = {total_meal_cost:,} 元
+* 小計：{total_served} 份 × {MEAL_PRICE} 元 = {total_meal_cost:,} 元
 
 二、 額外加主菜
 * 今日加主菜：{main_served} 份 
-* 小計：{main_served} 份 × 30 元 = {extra_main_cost:,} 元
+* 小計：{main_served} 份 × {MAIN_PRICE} 元 = {extra_main_cost:,} 元
 
 三、 現場付現交接明細
-* 現金付費便當：{cash_count} 份 × 80 元 = {cash_deduction:,} 元
+* 現金付費便當：{cash_count} 份 × {MEAL_PRICE} 元 = {cash_deduction:,} 元
 * 加購外帶便當盒：{box_count} 組 × 5 元 = {box_cost:,} 元
 * ⚠️ 總交接現金：{total_cash_handover:,} 元 (已備妥，請於下午回收餐桶時一併核對，並於紙本簽名後帶走)
 
@@ -893,7 +902,7 @@ with tab_card:
     cancel = fg_mode.startswith("🚫")
     fg_sheet, fg_word = (CANCEL_SHEET, "取消") if cancel else (FORGOT_SHEET, "補登")
     st.caption("取消後，那天那一筆刷卡會從月結請款單拿掉（筆電會另外留紀錄）。" if cancel
-               else "補登後，每人那天記一筆 80 元，月底請款單會算進去。")
+               else "補登後，每人那天記一筆餐費（2026 年 80 元、2027 年起 90 元，依用餐日期），月底請款單會算進去。")
     if has_gs_secret():
         people = load_vendor_people()
         if isinstance(people, str):
